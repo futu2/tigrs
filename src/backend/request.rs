@@ -12,39 +12,8 @@ use crate::{
 };
 
 use super::crypto::{
-    SignMaterial, build_signed_form, load_sign_material, validate_response_msg_id,
-    verify_response_signature,
+    build_signed_form, load_sign_material, validate_response_msg_id, verify_response_signature,
 };
-
-#[derive(Clone, Copy)]
-enum TlsBackend {
-    Rustls,
-    Native,
-}
-
-impl TlsBackend {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Rustls => "rustls",
-            Self::Native => "native-tls",
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum ClientAuthMode {
-    WithIdentity,
-    WithoutIdentity,
-}
-
-impl ClientAuthMode {
-    fn label(self) -> &'static str {
-        match self {
-            Self::WithIdentity => "with-client-cert",
-            Self::WithoutIdentity => "without-client-cert",
-        }
-    }
-}
 
 #[derive(Clone, Copy)]
 enum TlsProfile {
@@ -168,7 +137,6 @@ pub(crate) fn execute_signed_request(
         ));
 
         let response = match send_request_with_transport_fallback(
-            &sign_material,
             &request_url,
             &encoded_body,
             &request_msg_id,
@@ -436,71 +404,59 @@ fn send_connection_probe_with_reqwest_fallback(
 ) -> Result<(String, TransportResponse)> {
     let mut attempt_errors = Vec::new();
 
-    for backend in [TlsBackend::Rustls, TlsBackend::Native] {
-        for tls_profile in [TlsProfile::Default, TlsProfile::Tls12Only] {
-            logger::info(format!(
-                "connection check attempt backend={} tls_profile={} url={}",
-                backend.label(),
-                tls_profile.label(),
-                probe_url
-            ));
+    for tls_profile in [TlsProfile::Default, TlsProfile::Tls12Only] {
+        logger::info(format!(
+            "connection check attempt backend=rustls tls_profile={} url={}",
+            tls_profile.label(),
+            probe_url
+        ));
 
-            let client =
-                match build_probe_client(timeout_ms, backend, tls_profile).with_context(|| {
-                    format!(
-                        "failed to build probe client (backend={}, tls_profile={})",
-                        backend.label(),
-                        tls_profile.label()
-                    )
-                }) {
-                    Ok(client) => client,
-                    Err(err) => {
-                        let err_text = format!("{err:#}");
-                        attempt_errors.push(format!(
-                            "{} {} build-client: {}",
-                            backend.label(),
-                            tls_profile.label(),
-                            err_text
-                        ));
-                        continue;
-                    }
-                };
+        let client = match build_probe_client(timeout_ms, tls_profile).with_context(|| {
+            format!(
+                "failed to build probe client (backend=rustls, tls_profile={})",
+                tls_profile.label()
+            )
+        }) {
+            Ok(client) => client,
+            Err(err) => {
+                let err_text = format!("{err:#}");
+                attempt_errors.push(format!(
+                    "rustls {} build-client: {}",
+                    tls_profile.label(),
+                    err_text
+                ));
+                continue;
+            }
+        };
 
-            for method in [reqwest::Method::HEAD, reqwest::Method::GET] {
-                match client.request(method.clone(), probe_url).send() {
-                    Ok(response) => {
-                        let status = response.status();
-                        let status_line = format!(
-                            "{} {}",
-                            status.as_u16(),
-                            status.canonical_reason().unwrap_or("Unknown Status")
-                        );
-                        let headers = format_headers(response.headers());
+        for method in [reqwest::Method::HEAD, reqwest::Method::GET] {
+            match client.request(method.clone(), probe_url).send() {
+                Ok(response) => {
+                    let status = response.status();
+                    let status_line = format!(
+                        "{} {}",
+                        status.as_u16(),
+                        status.canonical_reason().unwrap_or("Unknown Status")
+                    );
+                    let headers = format_headers(response.headers());
 
-                        return Ok((
-                            format!(
-                                "reqwest {} {} {}",
-                                backend.label(),
-                                tls_profile.label(),
-                                method.as_str()
-                            ),
-                            TransportResponse {
-                                status_line,
-                                headers,
-                                body: String::new(),
-                            },
-                        ));
-                    }
-                    Err(err) => {
-                        let err_text = format!("{err:#}");
-                        attempt_errors.push(format!(
-                            "{} {} {}: {}",
-                            backend.label(),
-                            tls_profile.label(),
-                            method.as_str(),
-                            err_text
-                        ));
-                    }
+                    return Ok((
+                        format!("reqwest rustls {} {}", tls_profile.label(), method.as_str()),
+                        TransportResponse {
+                            status_line,
+                            headers,
+                            body: String::new(),
+                        },
+                    ));
+                }
+                Err(err) => {
+                    let err_text = format!("{err:#}");
+                    attempt_errors.push(format!(
+                        "rustls {} {}: {}",
+                        tls_profile.label(),
+                        method.as_str(),
+                        err_text
+                    ));
                 }
             }
         }
@@ -513,7 +469,6 @@ fn send_connection_probe_with_reqwest_fallback(
 }
 
 fn send_request_with_transport_fallback(
-    sign_material: &SignMaterial,
     request_url: &str,
     encoded_body: &str,
     msg_id: &str,
@@ -528,14 +483,8 @@ fn send_request_with_transport_fallback(
                 msg_id, curl_error_text
             ));
 
-            send_request_with_reqwest_fallback(
-                timeout_ms,
-                sign_material,
-                request_url,
-                encoded_body,
-                msg_id,
-            )
-            .map_err(|reqwest_err| {
+            send_request_with_reqwest_fallback(timeout_ms, request_url, encoded_body, msg_id)
+                .map_err(|reqwest_err| {
                 anyhow!(
                     "failed to send request to {request_url}: curl failed ({curl_error_text}); reqwest failed ({reqwest_err:#})"
                 )
@@ -546,128 +495,98 @@ fn send_request_with_transport_fallback(
 
 fn send_request_with_reqwest_fallback(
     timeout_ms: u64,
-    sign_material: &SignMaterial,
     request_url: &str,
     encoded_body: &str,
     msg_id: &str,
 ) -> Result<TransportResponse> {
     let mut attempt_errors = Vec::new();
 
-    for backend in [TlsBackend::Rustls, TlsBackend::Native] {
-        for auth_mode in [
-            ClientAuthMode::WithIdentity,
-            ClientAuthMode::WithoutIdentity,
-        ] {
-            for tls_profile in [TlsProfile::Default, TlsProfile::Tls12Only] {
-                logger::info(format!(
-                    "request attempt msg_id={} backend={} auth_mode={} tls_profile={}",
+    for tls_profile in [TlsProfile::Default, TlsProfile::Tls12Only] {
+        logger::info(format!(
+            "request attempt msg_id={} backend=rustls auth_mode=without-client-cert tls_profile={}",
+            msg_id,
+            tls_profile.label()
+        ));
+
+        let client = match build_client(timeout_ms, tls_profile).with_context(|| {
+            format!(
+                "failed to build HTTP client (backend=rustls, auth_mode=without-client-cert, tls_profile={})",
+                tls_profile.label()
+            )
+        }) {
+            Ok(client) => client,
+            Err(err) => {
+                let err_text = format!("{err:#}");
+                logger::warn(format!(
+                    "request attempt failed msg_id={} backend=rustls auth_mode=without-client-cert tls_profile={} phase=build-client error={}",
                     msg_id,
-                    backend.label(),
-                    auth_mode.label(),
+                    tls_profile.label(),
+                    err_text
+                ));
+                attempt_errors.push(format!(
+                    "rustls without-client-cert {} build-client: {}",
+                    tls_profile.label(),
+                    err_text
+                ));
+                continue;
+            }
+        };
+
+        match client
+            .post(request_url)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded; charset=UTF-8",
+            )
+            .body(encoded_body.to_string())
+            .send()
+        {
+            Ok(response) => {
+                let status = response.status();
+                let status_line = format!(
+                    "{} {}",
+                    status.as_u16(),
+                    status.canonical_reason().unwrap_or("Unknown Status")
+                );
+                let headers = format_headers(response.headers());
+                let body_bytes = response
+                    .bytes()
+                    .context("failed to read response body bytes")?;
+                let body = normalize_response_body_for_display(body_bytes.as_ref(), &headers);
+
+                logger::info(format!(
+                    "request attempt success msg_id={} backend=rustls auth_mode=without-client-cert tls_profile={}",
+                    msg_id,
                     tls_profile.label()
                 ));
 
-                let client = match build_client(
-                    timeout_ms,
-                    backend,
-                    sign_material,
-                    auth_mode,
-                    tls_profile,
-                )
-                .with_context(|| {
-                    format!(
-                        "failed to build HTTP client (backend={}, auth_mode={}, tls_profile={})",
-                        backend.label(),
-                        auth_mode.label(),
-                        tls_profile.label()
-                    )
-                }) {
-                    Ok(client) => client,
-                    Err(err) => {
-                        let err_text = format!("{err:#}");
-                        logger::warn(format!(
-                            "request attempt failed msg_id={} backend={} auth_mode={} tls_profile={} phase=build-client error={}",
-                            msg_id,
-                            backend.label(),
-                            auth_mode.label(),
-                            tls_profile.label(),
-                            err_text
-                        ));
-                        attempt_errors.push(format!(
-                            "{} {} {} build-client: {}",
-                            backend.label(),
-                            auth_mode.label(),
-                            tls_profile.label(),
-                            err_text
-                        ));
-                        continue;
-                    }
-                };
-
-                match client
-                    .post(request_url)
-                    .header(
-                        reqwest::header::CONTENT_TYPE,
-                        "application/x-www-form-urlencoded; charset=UTF-8",
-                    )
-                    .body(encoded_body.to_string())
-                    .send()
-                {
-                    Ok(response) => {
-                        let status = response.status();
-                        let status_line = format!(
-                            "{} {}",
-                            status.as_u16(),
-                            status.canonical_reason().unwrap_or("Unknown Status")
-                        );
-                        let headers = format_headers(response.headers());
-                        let body_bytes = response
-                            .bytes()
-                            .context("failed to read response body bytes")?;
-                        let body =
-                            normalize_response_body_for_display(body_bytes.as_ref(), &headers);
-
-                        logger::info(format!(
-                            "request attempt success msg_id={} backend={} auth_mode={} tls_profile={}",
-                            msg_id,
-                            backend.label(),
-                            auth_mode.label(),
-                            tls_profile.label()
-                        ));
-
-                        return Ok(TransportResponse {
-                            status_line,
-                            headers,
-                            body,
-                        });
-                    }
-                    Err(err) => {
-                        let err_text = format!("{err:#}");
-                        let err_debug = format!("{err:?}");
-                        logger::warn(format!(
-                            "request attempt failed msg_id={} backend={} auth_mode={} tls_profile={} error={} debug={}",
-                            msg_id,
-                            backend.label(),
-                            auth_mode.label(),
-                            tls_profile.label(),
-                            err_text,
-                            err_debug
-                        ));
-                        attempt_errors.push(format!(
-                            "{} {} {}: {}",
-                            backend.label(),
-                            auth_mode.label(),
-                            tls_profile.label(),
-                            err_text
-                        ));
-                    }
-                }
+                return Ok(TransportResponse {
+                    status_line,
+                    headers,
+                    body,
+                });
+            }
+            Err(err) => {
+                let err_text = format!("{err:#}");
+                let err_debug = format!("{err:?}");
+                logger::warn(format!(
+                    "request attempt failed msg_id={} backend=rustls auth_mode=without-client-cert tls_profile={} error={} debug={}",
+                    msg_id,
+                    tls_profile.label(),
+                    err_text,
+                    err_debug
+                ));
+                attempt_errors.push(format!(
+                    "rustls without-client-cert {}: {}",
+                    tls_profile.label(),
+                    err_text
+                ));
             }
         }
     }
 
     Err(anyhow!(
-        "failed to send request to {request_url}: all TLS backends failed; {}",
+        "failed to send request to {request_url}: all reqwest rustls profiles failed; {}",
         attempt_errors.join(" | ")
     ))
 }
@@ -822,11 +741,7 @@ fn parse_status_line(header_block: &str) -> String {
         .unwrap_or_else(|| "Unknown Status".to_string())
 }
 
-fn build_probe_client(
-    timeout_ms: u64,
-    backend: TlsBackend,
-    tls_profile: TlsProfile,
-) -> Result<Client> {
+fn build_probe_client(timeout_ms: u64, tls_profile: TlsProfile) -> Result<Client> {
     let timeout = Duration::from_millis(timeout_ms);
     let base = Client::builder()
         .timeout(timeout)
@@ -839,23 +754,12 @@ fn build_probe_client(
             .tls_version_max(reqwest::tls::Version::TLS_1_2),
     };
 
-    let backend_builder = match backend {
-        TlsBackend::Rustls => base.tls_backend_rustls(),
-        TlsBackend::Native => base.tls_backend_native(),
-    };
-
-    backend_builder
+    base.tls_backend_rustls()
         .build()
         .context("failed to build probe HTTP client")
 }
 
-fn build_client(
-    timeout_ms: u64,
-    backend: TlsBackend,
-    sign_material: &SignMaterial,
-    auth_mode: ClientAuthMode,
-    tls_profile: TlsProfile,
-) -> Result<Client> {
+fn build_client(timeout_ms: u64, tls_profile: TlsProfile) -> Result<Client> {
     let timeout = Duration::from_millis(timeout_ms);
     let base = Client::builder()
         .timeout(timeout)
@@ -868,28 +772,7 @@ fn build_client(
             .tls_version_max(reqwest::tls::Version::TLS_1_2),
     };
 
-    let backend_builder = match (backend, auth_mode) {
-        (TlsBackend::Rustls, ClientAuthMode::WithIdentity) => {
-            let mut identity_pem = Vec::new();
-            identity_pem.extend_from_slice(&sign_material.customer_key_pem);
-            identity_pem.extend_from_slice(&sign_material.customer_cert_pem);
-            let identity = reqwest::Identity::from_pem(&identity_pem)
-                .context("failed to build rustls identity from customer cert/key")?;
-            base.tls_backend_rustls().identity(identity)
-        }
-        (TlsBackend::Native, ClientAuthMode::WithIdentity) => {
-            let identity = reqwest::Identity::from_pkcs8_pem(
-                &sign_material.customer_cert_pem,
-                &sign_material.customer_key_pem,
-            )
-            .context("failed to build native-tls identity from customer cert/key")?;
-            base.tls_backend_native().identity(identity)
-        }
-        (TlsBackend::Rustls, ClientAuthMode::WithoutIdentity) => base.tls_backend_rustls(),
-        (TlsBackend::Native, ClientAuthMode::WithoutIdentity) => base.tls_backend_native(),
-    };
-
-    backend_builder
+    base.tls_backend_rustls()
         .build()
         .context("failed to build HTTP client")
 }

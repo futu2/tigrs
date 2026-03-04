@@ -1,7 +1,6 @@
 use std::{fs, path::Path};
 
 use anyhow::{Context as _, Result, anyhow};
-use openssl::{nid::Nid, x509::X509};
 
 use crate::model::AppConfig;
 
@@ -58,26 +57,8 @@ fn hydrate_profile_defaults(config: &mut AppConfig) {
 }
 
 fn derive_login_id_from_customer_cert(cert_path: &str) -> Option<String> {
-    let cert = load_x509_from_path(cert_path)?;
-    let cn_entry = cert.subject_name().entries_by_nid(Nid::COMMONNAME).next()?;
-    let cn = cn_entry.data().as_utf8().ok()?.trim().to_string();
-    if cn.is_empty() {
-        return None;
-    }
-
+    let cn = super::crypto::extract_subject_common_name_from_cert_path(cert_path)?;
     Some(normalize_login_id_from_common_name(&cn))
-}
-
-fn load_x509_from_path(cert_path: &str) -> Option<X509> {
-    let trimmed = cert_path.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let bytes = fs::read(trimmed).ok()?;
-    X509::from_der(&bytes)
-        .or_else(|_| X509::from_pem(&bytes))
-        .ok()
 }
 
 fn normalize_login_id_from_common_name(common_name: &str) -> String {
