@@ -1,0 +1,22 @@
+[package]
+name = "tigrs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+openssl = "0.10.75"
+openssl-sys = "0.9.111"
+foreign-types-shared = "0.1.1"
+chrono = { version = "0.4.44", default-features = false, features = ["clock"] }
+base64 = "0.22.1"
+hex = "0.4.3"
+url = "2.5.8"
+anyhow = "1.0.102"
+gpui = "0.2.2"
+gpui-component = "0.5.1"
+reqwest = { version = "0.13.2", default-features = false, features = ["blocking", "json", "rustls", "native-tls"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.149", features = ["preserve_order"] }
+toml = "0.9.8"
+rust-i18n = "3"
+uuid = { version = "1.21.0", features = ["v4"] }
